@@ -10,10 +10,13 @@ def main():
     print("当前节点配置：", config)
 
     registry = NodeRegistry()
+    app = LanP2PMessageApp(user_config=config)
 
     def handle_node_discovered(node_info):
         registry.update_node(node_info)
+        nodes = registry.get_nodes()
         print("发现节点：", node_info)
+        app.update_contact_list(nodes)
 
     broadcaster = DiscoveryBroadcaster(
         node_id=config["node_id"],
@@ -27,7 +30,7 @@ def main():
     broadcaster.start()
     listener.start()
 
-    LanP2PMessageApp(user_config=config).run()
+    app.run()
 
     broadcaster.stop()
     listener.stop()

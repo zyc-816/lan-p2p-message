@@ -1,4 +1,5 @@
 from kivy.app import App
+from kivy.clock import Clock
 from kivy.core.text import LabelBase
 from kivy.graphics import Color, Rectangle
 from kivy.uix.boxlayout import BoxLayout
@@ -47,6 +48,7 @@ class LanP2PMessageRoot(BoxLayout):
         self.chat_history = None
         self.current_user_label = None
         self.username_input = None
+        self.contact_list_container = None
 
         self.build_left_panel()
         self.build_right_panel()
@@ -104,32 +106,30 @@ class LanP2PMessageRoot(BoxLayout):
         )
         save_button.bind(on_press=self.save_username)
 
-        user_a = Button(
-            text="示例联系人 A",
-            font_name=FONT_NAME,
-            size_hint=(1, None),
-            height=HEIGHT_CONTACT,
-            background_normal="",
-            background_color=BUTTON_BG_ALT,
-            color=TEXT_PRIMARY
+        self.contact_list_container = BoxLayout(
+            orientation="vertical",
+            spacing=SPACE_10,
+            size_hint=(1, None)
+        )
+        self.contact_list_container.bind(
+            minimum_height=self.contact_list_container.setter("height")
         )
 
-        user_b = Button(
-            text="示例联系人 B",
-            font_name=FONT_NAME,
-            size_hint=(1, None),
-            height=HEIGHT_CONTACT,
-            background_normal="",
-            background_color=BUTTON_BG_ALT,
-            color=TEXT_PRIMARY
+        self.contact_list_container.add_widget(
+            Label(
+                text="暂无在线联系人",
+                font_name=FONT_NAME,
+                size_hint=(1, None),
+                height=HEIGHT_CONTACT,
+                color=TEXT_MUTED
+            )
         )
 
         left_panel.add_widget(title)
         left_panel.add_widget(self.current_user_label)
         left_panel.add_widget(self.username_input)
         left_panel.add_widget(save_button)
-        left_panel.add_widget(user_a)
-        left_panel.add_widget(user_b)
+        left_panel.add_widget(self.contact_list_container)
         left_panel.add_widget(Label())
 
         self.add_widget(left_panel)
@@ -266,12 +266,50 @@ class LanP2PMessageRoot(BoxLayout):
         self.message_input.text = ""
         self.status_bar.text = "状态：本地消息已发送"
 
+    def update_contact_list(self, nodes):
+        Clock.schedule_once(lambda dt: self._render_contact_list(nodes))
+
+    def _render_contact_list(self, nodes):
+        self.contact_list_container.clear_widgets()
+
+        if not nodes:
+            self.contact_list_container.add_widget(
+                Label(
+                    text="暂无在线联系人",
+                    font_name=FONT_NAME,
+                    size_hint=(1, None),
+                    height=HEIGHT_CONTACT,
+                    color=TEXT_MUTED
+                )
+            )
+            return
+
+        sorted_nodes = sorted(nodes, key=lambda item: item.get("username", ""))
+
+        for node in sorted_nodes:
+            button = Button(
+                text=f"{node['username']} ({node['ip']})",
+                font_name=FONT_NAME,
+                size_hint=(1, None),
+                height=HEIGHT_CONTACT,
+                background_normal="",
+                background_color=BUTTON_BG_ALT,
+                color=TEXT_PRIMARY
+            )
+            self.contact_list_container.add_widget(button)
+
 
 class LanP2PMessageApp(App):
     def __init__(self, user_config, **kwargs):
         super().__init__(**kwargs)
         self.user_config = user_config
+        self.root_widget = None
 
     def build(self):
         self.title = "lan-p2p-message"
-        return LanP2PMessageRoot(user_config=self.user_config)
+        self.root_widget = LanP2PMessageRoot(user_config=self.user_config)
+        return self.root_widget
+
+    def update_contact_list(self, nodes):
+        if self.root_widget:
+            self.root_widget.update_contact_list(nodes)

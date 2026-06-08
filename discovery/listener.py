@@ -11,6 +11,7 @@ class DiscoveryListener:
         self.on_node_discovered = on_node_discovered
         self.stop_event = stop_event or threading.Event()
         self.thread = None
+        self.sock = None
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -21,14 +22,31 @@ class DiscoveryListener:
 
     def stop(self):
         self.stop_event.set()
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
 
     def _listen_loop(self):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("", UDP_DISCOVERY_PORT))
+            self.sock.settimeout(SOCKET_TIMEOUT)
+        except Exception as e:
+            print(f"UDP监听启动失败: {e}")
+            return
 
         while not self.stop_event.is_set():
             try:
-                data, address = sock.recvfrom(BUFFER_SIZE)
+                data, address = self.sock.recvfrom(BUFFER_SIZE)
             except socket.timeout:
+                continue
+            except OSError as e:
+                if self.stop_event.is_set():
+                    break
+                print(f"UDP监听异常: {e}")
                 continue
 
             try:
@@ -52,5 +70,3 @@ class DiscoveryListener:
             }
 
             self.on_node_discovered(node_info)
-
-        sock.close()
