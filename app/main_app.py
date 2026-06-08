@@ -29,16 +29,24 @@ from app.theme import (
     TEXT_SECONDARY,
     WHITE,
 )
+from storage.config_store import update_username
 
 LabelBase.register(name=FONT_NAME, fn_regular=FONT_PATH)
 
 
 class LanP2PMessageRoot(BoxLayout):
-    def __init__(self, **kwargs):
+    def __init__(self, user_config, **kwargs):
         super().__init__(**kwargs)
+        self.user_config = user_config
         self.orientation = "horizontal"
         self.spacing = SPACE_1
         self.padding = SPACE_1
+
+        self.status_bar = None
+        self.chat_header = None
+        self.chat_history = None
+        self.current_user_label = None
+        self.username_input = None
 
         self.build_left_panel()
         self.build_right_panel()
@@ -64,6 +72,38 @@ class LanP2PMessageRoot(BoxLayout):
             bold=True
         )
 
+        self.current_user_label = Label(
+            text=f"当前用户：{self.user_config['username']}",
+            font_name=FONT_NAME,
+            size_hint=(1, None),
+            height=HEIGHT_HEADER,
+            color=TEXT_SECONDARY
+        )
+
+        self.username_input = TextInput(
+            text=self.user_config["username"],
+            multiline=False,
+            font_name=FONT_NAME,
+            background_normal="",
+            background_active="",
+            background_color=INPUT_BG,
+            foreground_color=TEXT_PRIMARY,
+            hint_text_color=TEXT_HINT,
+            cursor_color=TEXT_PRIMARY,
+            hint_text="输入新的用户名"
+        )
+
+        save_button = Button(
+            text="保存用户名",
+            font_name=FONT_NAME,
+            size_hint=(1, None),
+            height=HEIGHT_CONTACT,
+            background_normal="",
+            background_color=BUTTON_BG,
+            color=WHITE
+        )
+        save_button.bind(on_press=self.save_username)
+
         user_a = Button(
             text="示例联系人 A",
             font_name=FONT_NAME,
@@ -85,6 +125,9 @@ class LanP2PMessageRoot(BoxLayout):
         )
 
         left_panel.add_widget(title)
+        left_panel.add_widget(self.current_user_label)
+        left_panel.add_widget(self.username_input)
+        left_panel.add_widget(save_button)
         left_panel.add_widget(user_a)
         left_panel.add_widget(user_b)
         left_panel.add_widget(Label())
@@ -103,8 +146,8 @@ class LanP2PMessageRoot(BoxLayout):
             right_panel.bg_rect = Rectangle(pos=right_panel.pos, size=right_panel.size)
         right_panel.bind(pos=self._update_rect, size=self._update_rect)
 
-        header = Label(
-            text="当前会话",
+        self.chat_header = Label(
+            text="当前会话：未选择联系人",
             font_name=FONT_NAME,
             size_hint=(1, None),
             height=HEIGHT_HEADER,
@@ -113,10 +156,10 @@ class LanP2PMessageRoot(BoxLayout):
             halign="left",
             valign="middle"
         )
-        header.bind(size=self._update_text_size)
+        self.chat_header.bind(size=self._update_text_size)
 
         self.chat_history = Label(
-            text="欢迎使用 lan-p2p-message",
+            text=f"欢迎使用 lan-p2p-message\n当前身份：{self.user_config['username']}",
             font_name=FONT_NAME,
             color=TEXT_SECONDARY,
             halign="left",
@@ -168,8 +211,8 @@ class LanP2PMessageRoot(BoxLayout):
         input_panel.add_widget(self.message_input)
         input_panel.add_widget(self.send_button)
 
-        status_bar = Label(
-            text="状态：未连接",
+        self.status_bar = Label(
+            text=f"状态：就绪 | 节点 ID：{self.user_config['node_id'][:8]}...",
             font_name=FONT_NAME,
             size_hint=(1, None),
             height=HEIGHT_STATUS,
@@ -177,12 +220,12 @@ class LanP2PMessageRoot(BoxLayout):
             halign="left",
             valign="middle"
         )
-        status_bar.bind(size=self._update_text_size)
+        self.status_bar.bind(size=self._update_text_size)
 
-        right_panel.add_widget(header)
+        right_panel.add_widget(self.chat_header)
         right_panel.add_widget(chat_area)
         right_panel.add_widget(input_panel)
-        right_panel.add_widget(status_bar)
+        right_panel.add_widget(self.status_bar)
 
         self.add_widget(right_panel)
 
@@ -196,21 +239,39 @@ class LanP2PMessageRoot(BoxLayout):
     def _update_chat_text_size(self, instance, value):
         instance.text_size = (value[0], None)
 
+    def save_username(self, instance):
+        new_username = self.username_input.text.strip()
+        if not new_username:
+            self.status_bar.text = "状态：用户名不能为空"
+            return
+
+        self.user_config = update_username(new_username)
+        self.current_user_label.text = f"当前用户：{self.user_config['username']}"
+        self.chat_history.text = f"欢迎使用 lan-p2p-message\n当前身份：{self.user_config['username']}"
+        self.status_bar.text = "状态：用户名已保存"
+
     def send_local_message(self, instance):
         message = self.message_input.text.strip()
         if not message:
             return
 
         current_text = self.chat_history.text.strip()
+        new_line = f"{self.user_config['username']}: {message}"
+
         if current_text:
-            self.chat_history.text = f"{current_text}\n我: {message}"
+            self.chat_history.text = f"{current_text}\n{new_line}"
         else:
-            self.chat_history.text = f"我: {message}"
+            self.chat_history.text = new_line
 
         self.message_input.text = ""
+        self.status_bar.text = "状态：本地消息已发送"
 
 
 class LanP2PMessageApp(App):
+    def __init__(self, user_config, **kwargs):
+        super().__init__(**kwargs)
+        self.user_config = user_config
+
     def build(self):
         self.title = "lan-p2p-message"
-        return LanP2PMessageRoot()
+        return LanP2PMessageRoot(user_config=self.user_config)
