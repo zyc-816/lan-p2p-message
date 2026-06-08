@@ -2,6 +2,7 @@ import socket
 import threading
 
 from common.constants import BUFFER_SIZE, SOCKET_TIMEOUT, TCP_MESSAGE_PORT
+from common.framing import unpack_from_buffer
 
 
 class TCPServer:
@@ -61,6 +62,8 @@ class TCPServer:
             client_thread.start()
 
     def _handle_client(self, client_socket, client_address):
+        buffer = b""
+
         with client_socket:
             while not self.stop_event.is_set():
                 try:
@@ -70,5 +73,9 @@ class TCPServer:
                 except OSError:
                     break
 
-                if self.on_message_received:
-                    self.on_message_received(client_address, data)
+                buffer += data
+                messages, buffer = unpack_from_buffer(buffer)
+
+                for message_data in messages:
+                    if self.on_message_received:
+                        self.on_message_received(client_address, message_data)

@@ -1,6 +1,7 @@
 import socket
 
 from common.constants import TCP_MESSAGE_PORT
+from common.framing import pack_message
 
 
 class TCPClient:
@@ -8,7 +9,8 @@ class TCPClient:
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             client_socket.connect((ip, port))
-            client_socket.sendall(data)
+            framed_data = pack_message(data)
+            client_socket.sendall(framed_data)
             return True, None
         except Exception as e:
             return False, str(e)

@@ -1,6 +1,6 @@
 from app.main_app import LanP2PMessageApp
-from common.protocol import build_message, encode_message
 from common.constants import MESSAGE_TYPE_CHAT
+from common.protocol import build_message, decode_message, encode_message
 from discovery.broadcaster import DiscoveryBroadcaster
 from discovery.listener import DiscoveryListener
 from discovery.node_registry import NodeRegistry
@@ -17,13 +17,17 @@ def main():
     tcp_client = TCPClient()
 
     def handle_contact_selected(node):
-        test_message = build_message(
+        print(f"已选择联系人: {node}")
+
+    def handle_send_message(node, message_text):
+        chat_message = build_message(
             message_type=MESSAGE_TYPE_CHAT,
             sender_id=config["node_id"],
             sender_name=config["username"],
-            payload={"text": "这是一条TCP测试消息"}
+            payload={"text": message_text}
         )
-        data = encode_message(test_message)
+        data = encode_message(chat_message)
+
         success, error = tcp_client.connect_and_send(
             ip=node["ip"],
             port=node["tcp_port"],
@@ -31,13 +35,18 @@ def main():
         )
 
         if success:
-            print(f"已向 {node['username']} 发送TCP测试消息")
+            print(f"已向 {node['username']} 发送消息: {message_text}")
+            app.append_chat_message(config["username"], message_text)
+            app.clear_message_input()
+            app.set_status(f"状态：已发送给 {node['username']}")
         else:
             print(f"连接或发送失败: {error}")
+            app.set_status(f"状态：发送失败 - {error}")
 
     app = LanP2PMessageApp(
         user_config=config,
-        on_contact_selected=handle_contact_selected
+        on_contact_selected=handle_contact_selected,
+        on_send_message=handle_send_message
     )
 
     def handle_node_discovered(node_info):
@@ -51,6 +60,22 @@ def main():
 
     def handle_message_received(client_address, data):
         print(f"收到来自 {client_address} 的原始消息：{data}")
+
+        try:
+            message = decode_message(data)
+        except Exception as e:
+            print(f"消息解码失败: {e}")
+            app.set_status("状态：收到无法解析的消息")
+            return
+
+        if message.get("type") == MESSAGE_TYPE_CHAT:
+            sender_name = message.get("sender_name", "未知用户")
+            payload = message.get("payload", {})
+            text = payload.get("text", "")
+            app.append_chat_message(sender_name, text)
+            app.set_status(f"状态：收到来自 {sender_name} 的消息")
+        else:
+            print(f"暂未处理的消息类型: {message.get('type')}")
 
     broadcaster = DiscoveryBroadcaster(
         node_id=config["node_id"],
