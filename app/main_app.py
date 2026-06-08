@@ -1,3 +1,5 @@
+from functools import partial
+
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.text import LabelBase
@@ -36,9 +38,11 @@ LabelBase.register(name=FONT_NAME, fn_regular=FONT_PATH)
 
 
 class LanP2PMessageRoot(BoxLayout):
-    def __init__(self, user_config, **kwargs):
+    def __init__(self, user_config, on_contact_selected=None, **kwargs):
         super().__init__(**kwargs)
         self.user_config = user_config
+        self.on_contact_selected = on_contact_selected
+
         self.orientation = "horizontal"
         self.spacing = SPACE_1
         self.padding = SPACE_1
@@ -296,18 +300,29 @@ class LanP2PMessageRoot(BoxLayout):
                 background_color=BUTTON_BG_ALT,
                 color=TEXT_PRIMARY
             )
+            button.bind(on_press=partial(self.select_contact, node))
             self.contact_list_container.add_widget(button)
+
+    def select_contact(self, node, instance):
+        self.chat_header.text = f"当前会话：{node['username']}"
+        self.status_bar.text = f"状态：正在连接 {node['ip']}:{node['tcp_port']}"
+        if self.on_contact_selected:
+            self.on_contact_selected(node)
 
 
 class LanP2PMessageApp(App):
-    def __init__(self, user_config, **kwargs):
+    def __init__(self, user_config, on_contact_selected=None, **kwargs):
         super().__init__(**kwargs)
         self.user_config = user_config
+        self.on_contact_selected = on_contact_selected
         self.root_widget = None
 
     def build(self):
         self.title = "lan-p2p-message"
-        self.root_widget = LanP2PMessageRoot(user_config=self.user_config)
+        self.root_widget = LanP2PMessageRoot(
+            user_config=self.user_config,
+            on_contact_selected=self.on_contact_selected
+        )
         return self.root_widget
 
     def update_contact_list(self, nodes):
