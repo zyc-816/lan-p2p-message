@@ -1,32 +1,147 @@
 from app.main_app import LanP2PMessageApp
-from common.constants import MESSAGE_TYPE_CHAT
+from common.constants import (
+    MESSAGE_TYPE_ENCRYPTED_CHAT,
+    MESSAGE_TYPE_HANDSHAKE,
+    MESSAGE_TYPE_SESSION_KEY,
+)
 from common.protocol import build_message, decode_message, encode_message
 from discovery.broadcaster import DiscoveryBroadcaster
 from discovery.listener import DiscoveryListener
 from discovery.node_registry import NodeRegistry
 from network.tcp_client import TCPClient
 from network.tcp_server import TCPServer
+from security.crypto_utils import (
+    aes_gcm_decrypt,
+    aes_gcm_encrypt,
+    b64_to_bytes,
+    bytes_to_b64,
+    generate_aes_key,
+    load_public_key_from_pem_text,
+    rsa_decrypt_with_private_key,
+    rsa_encrypt_with_public_key,
+)
+from security.key_manager import KeyManager
+from security.peer_key_store import PeerKeyStore
+from security.session_store import SessionStore
 from storage.config_store import load_config
-
+from security.handshake_store import HandshakeStore
 
 def main():
     config = load_config()
     print("当前节点配置：", config)
+
+    key_manager = KeyManager()
+    key_manager.ensure_key_pair()
+    print("本地密钥对已准备完成")
+
+    peer_key_store = PeerKeyStore()
+    session_store = SessionStore()
+    handshake_store = HandshakeStore()
 
     registry = NodeRegistry()
     tcp_client = TCPClient()
 
     def handle_contact_selected(node):
         print(f"已选择联系人: {node}")
+    
+    def send_session_key(node):
+        peer_info = peer_key_store.get_peer_key(node["node_id"])
+        if not peer_info:
+            return False, "尚未获取对方公钥"
 
-    def handle_send_message(node, message_text):
-        chat_message = build_message(
-            message_type=MESSAGE_TYPE_CHAT,
+        try:
+            peer_public_key = load_public_key_from_pem_text(peer_info["public_key_pem"])
+            session_key = generate_aes_key()
+            encrypted_session_key = rsa_encrypt_with_public_key(peer_public_key, session_key)
+
+            session_key_message = build_message(
+                message_type=MESSAGE_TYPE_SESSION_KEY,
+                sender_id=config["node_id"],
+                sender_name=config["username"],
+                payload={
+                    "encrypted_key": bytes_to_b64(encrypted_session_key)
+                }
+            )
+            data = encode_message(session_key_message)
+
+            success, error = tcp_client.connect_and_send(
+                ip=node["ip"],
+                port=node["tcp_port"],
+                data=data
+            )
+
+            if success:
+                session_store.set_session_key(node["node_id"], session_key)
+                print(f"已向 {node['username']} 发送会话密钥")
+                return True, None
+            else:
+                return False, error
+
+        except Exception as e:
+            return False, str(e)
+
+    def send_handshake(node):
+        if handshake_store.is_completed(node["node_id"]):
+            return True, None
+
+        handshake_message = build_message(
+            message_type=MESSAGE_TYPE_HANDSHAKE,
             sender_id=config["node_id"],
             sender_name=config["username"],
-            payload={"text": message_text}
+            payload={
+                "public_key_pem": key_manager.load_public_key_pem_text()
+            }
         )
-        data = encode_message(chat_message)
+        handshake_data = encode_message(handshake_message)
+
+        success, error = tcp_client.connect_and_send(
+            ip=node["ip"],
+            port=node["tcp_port"],
+            data=handshake_data
+        )
+
+        if success:
+            handshake_store.mark_completed(node["node_id"])
+            print(f"已向 {node['username']} 发送握手消息")
+        else:
+            print(f"握手发送失败: {error}")
+
+        return success, error
+
+    def handle_send_message(node, message_text):
+        if not handshake_store.is_completed(node["node_id"]):
+            handshake_success, handshake_error = send_handshake(node)
+            if not handshake_success:
+                app.set_status(f"状态：握手失败 - {handshake_error}")
+                return
+
+        if not session_store.has_session_key(node["node_id"]):
+            session_success, session_error = send_session_key(node)
+            if not session_success:
+                app.set_status(f"状态：会话密钥发送失败 - {session_error}")
+                return
+
+        session_key = session_store.get_session_key(node["node_id"])
+        if not session_key:
+            app.set_status("状态：未找到会话密钥")
+            return
+
+        try:
+            nonce, ciphertext = aes_gcm_encrypt(session_key, message_text)
+        except Exception as e:
+            app.set_status(f"状态：消息加密失败 - {e}")
+            return
+
+        encrypted_message = build_message(
+            message_type=MESSAGE_TYPE_ENCRYPTED_CHAT,
+            sender_id=config["node_id"],
+            sender_name=config["username"],
+            payload={
+                "nonce": bytes_to_b64(nonce),
+                "ciphertext": bytes_to_b64(ciphertext)
+            }
+        )
+        data = encode_message(encrypted_message)
 
         success, error = tcp_client.connect_and_send(
             ip=node["ip"],
@@ -35,10 +150,10 @@ def main():
         )
 
         if success:
-            print(f"已向 {node['username']} 发送消息: {message_text}")
+            print(f"已向 {node['username']} 发送加密消息")
             app.append_chat_message(config["username"], message_text)
             app.clear_message_input()
-            app.set_status(f"状态：已发送给 {node['username']}")
+            app.set_status(f"状态：已加密发送给 {node['username']}")
         else:
             print(f"连接或发送失败: {error}")
             app.set_status(f"状态：发送失败 - {error}")
@@ -68,14 +183,78 @@ def main():
             app.set_status("状态：收到无法解析的消息")
             return
 
-        if message.get("type") == MESSAGE_TYPE_CHAT:
+        message_type = message.get("type")
+
+        if message_type == MESSAGE_TYPE_HANDSHAKE:
+            sender_id = message.get("sender_id")
             sender_name = message.get("sender_name", "未知用户")
             payload = message.get("payload", {})
-            text = payload.get("text", "")
-            app.append_chat_message(sender_name, text)
-            app.set_status(f"状态：收到来自 {sender_name} 的消息")
+            public_key_pem = payload.get("public_key_pem")
+
+            if sender_id and public_key_pem:
+                peer_key_store.save_peer_key(
+                    node_id=sender_id,
+                    username=sender_name,
+                    public_key_pem=public_key_pem
+                )
+                handshake_store.mark_completed(sender_id)
+                print(f"已保存 {sender_name} 的公钥")
+                app.set_status(f"状态：已收到 {sender_name} 的握手信息")
+            else:
+                print("握手消息缺少必要字段")
+
+        elif message_type == MESSAGE_TYPE_SESSION_KEY:
+            sender_id = message.get("sender_id")
+            sender_name = message.get("sender_name", "未知用户")
+            payload = message.get("payload", {})
+            encrypted_key_b64 = payload.get("encrypted_key")
+
+            if not sender_id or not encrypted_key_b64:
+                print("会话密钥消息缺少必要字段")
+                return
+
+            try:
+                private_key = key_manager.load_private_key()
+                encrypted_key = b64_to_bytes(encrypted_key_b64)
+                session_key = rsa_decrypt_with_private_key(private_key, encrypted_key)
+                session_store.set_session_key(sender_id, session_key)
+                print(f"已接收并保存来自 {sender_name} 的会话密钥")
+                app.set_status(f"状态：已与 {sender_name} 建立会话密钥")
+            except Exception as e:
+                print(f"会话密钥解密失败: {e}")
+                app.set_status("状态：会话密钥解密失败")
+
+        elif message_type == MESSAGE_TYPE_ENCRYPTED_CHAT:
+            sender_id = message.get("sender_id")
+            sender_name = message.get("sender_name", "未知用户")
+            payload = message.get("payload", {})
+
+            nonce_b64 = payload.get("nonce")
+            ciphertext_b64 = payload.get("ciphertext")
+
+            if not sender_id or not nonce_b64 or not ciphertext_b64:
+                print("加密消息缺少必要字段")
+                app.set_status("状态：收到不完整的加密消息")
+                return
+
+            session_key = session_store.get_session_key(sender_id)
+            if not session_key:
+                print(f"未找到 {sender_name} 的会话密钥")
+                app.set_status(f"状态：缺少 {sender_name} 的会话密钥")
+                return
+
+            try:
+                nonce = b64_to_bytes(nonce_b64)
+                ciphertext = b64_to_bytes(ciphertext_b64)
+                plaintext = aes_gcm_decrypt(session_key, nonce, ciphertext)
+                app.append_chat_message(sender_name, plaintext)
+                app.set_status(f"状态：收到来自 {sender_name} 的加密消息")
+            except Exception as e:
+                print(f"加密消息解密失败: {e}")
+                app.set_status("状态：消息解密失败")
+
         else:
-            print(f"暂未处理的消息类型: {message.get('type')}")
+            print(f"暂未处理的消息类型: {message_type}")
 
     broadcaster = DiscoveryBroadcaster(
         node_id=config["node_id"],
