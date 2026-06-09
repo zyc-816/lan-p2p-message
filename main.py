@@ -3,6 +3,7 @@ from common.constants import (
     MESSAGE_TYPE_ENCRYPTED_CHAT,
     MESSAGE_TYPE_HANDSHAKE,
     MESSAGE_TYPE_SESSION_KEY,
+    CONTACT_REFRESH_INTERVAL
 )
 from common.protocol import build_message, decode_message, encode_message
 from discovery.broadcaster import DiscoveryBroadcaster
@@ -28,6 +29,8 @@ from security.handshake_store import HandshakeStore
 from storage.chat_store import ChatStore
 from storage.unread_store import UnreadStore
 from storage.database import Database
+import threading
+import time
 
 def main():
     config = load_config()
@@ -49,6 +52,36 @@ def main():
 
     def get_chat_messages(peer_node_id):
         return database.get_chat_messages(peer_node_id)
+    
+    def build_merged_contact_list():
+        saved_contacts = database.get_all_contacts()
+        online_node_map = registry.get_online_node_map()
+
+        merged = {}
+
+        for contact in saved_contacts:
+            merged[contact["node_id"]] = {
+                **contact,
+                "online": False
+            }
+
+        for node_id, online_info in online_node_map.items():
+            if node_id in merged:
+                merged[node_id].update(online_info)
+                merged[node_id]["online"] = True
+            else:
+                merged[node_id] = {
+                    **online_info,
+                    "online": True
+                }
+
+        return sorted(
+            merged.values(),
+            key=lambda item: (
+                not item.get("online", False),
+                item.get("username", "").lower()
+            )
+        )
 
     def handle_contact_selected(node):
         print(f"已选择联系人: {node}")
@@ -116,6 +149,16 @@ def main():
             print(f"握手发送失败: {error}")
 
         return success, error
+    
+    def contact_refresh_loop(stop_event):
+        while not stop_event.is_set():
+            try:
+                merged_contacts = build_merged_contact_list()
+                app.update_contact_list(merged_contacts)
+            except Exception as e:
+                print(f"联系人列表定时刷新失败: {e}")
+
+            time.sleep(CONTACT_REFRESH_INTERVAL)
 
     def handle_send_message(node, message_text):
         if not handshake_store.is_completed(node["node_id"]):
@@ -191,12 +234,29 @@ def main():
         get_unread_counts=get_unread_counts,
         clear_unread=clear_unread
     )
+    merged_contacts = build_merged_contact_list()
+    if merged_contacts:
+        app.update_contact_list(merged_contacts)
+
+    refresh_stop_event = threading.Event()
+    refresh_thread = threading.Thread(
+        target=contact_refresh_loop,
+        args=(refresh_stop_event,),
+        daemon=True
+    )
+    refresh_thread.start()
 
     def handle_node_discovered(node_info):
         registry.update_node(node_info)
-        nodes = registry.get_nodes()
+        database.upsert_contact(
+            node_id=node_info["node_id"],
+            username=node_info["username"],
+            ip=node_info["ip"],
+            tcp_port=node_info["tcp_port"]
+        )
+        merged_nodes = build_merged_contact_list()
         print("发现节点：", node_info)
-        app.update_contact_list(nodes)
+        app.update_contact_list(merged_nodes)
 
     def handle_client_connected(client_address):
         print(f"收到TCP连接：{client_address}")
@@ -321,6 +381,8 @@ def main():
     tcp_server.start()
 
     app.run()
+
+    refresh_stop_event.set()
 
     broadcaster.stop()
     listener.stop()

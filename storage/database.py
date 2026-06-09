@@ -17,6 +17,17 @@ class Database:
     def _initialize_database(self):
         with self._get_connection() as conn:
             cursor = conn.cursor()
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS contacts (
+                    node_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    ip TEXT,
+                    tcp_port INTEGER,
+                    last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS chat_messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -26,7 +37,64 @@ class Database:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
             conn.commit()
+
+    def upsert_contact(self, node_id, username, ip, tcp_port):
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO contacts (node_id, username, ip, tcp_port, last_seen)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(node_id) DO UPDATE SET
+                    username = excluded.username,
+                    ip = excluded.ip,
+                    tcp_port = excluded.tcp_port,
+                    last_seen = CURRENT_TIMESTAMP
+            """, (node_id, username, ip, tcp_port))
+            conn.commit()
+
+    def get_all_contacts(self):
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT node_id, username, ip, tcp_port, last_seen
+                FROM contacts
+                ORDER BY username ASC
+            """)
+            rows = cursor.fetchall()
+
+        return [
+            {
+                "node_id": row[0],
+                "username": row[1],
+                "ip": row[2],
+                "tcp_port": row[3],
+                "last_seen": row[4],
+            }
+            for row in rows
+        ]
+
+    def get_contact_by_node_id(self, node_id):
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT node_id, username, ip, tcp_port, last_seen
+                FROM contacts
+                WHERE node_id = ?
+            """, (node_id,))
+            row = cursor.fetchone()
+
+        if not row:
+            return None
+
+        return {
+            "node_id": row[0],
+            "username": row[1],
+            "ip": row[2],
+            "tcp_port": row[3],
+            "last_seen": row[4],
+        }
 
     def insert_chat_message(self, peer_node_id, sender_name, message_text):
         with self._get_connection() as conn:

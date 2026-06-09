@@ -303,13 +303,37 @@ class LanP2PMessageRoot(BoxLayout):
             return
 
         unread_counts = self.get_unread_counts() if self.get_unread_counts else {}
-        sorted_nodes = sorted(nodes, key=lambda item: item.get("username", ""))
+
+        sorted_nodes = sorted(
+            nodes,
+            key=lambda item: (
+                unread_counts.get(item["node_id"], 0) == 0,
+                not item.get("online", False),
+                item.get("username", "").lower()
+            )
+        )
 
         for node in sorted_nodes:
             unread = unread_counts.get(node["node_id"], 0)
-            button_text = f"{node['username']} ({node['ip']})"
+
+            status_text = "在线" if node.get("online", False) else "离线"
+            ip_text = node.get("ip") or "未知IP"
+            button_text = f"[{status_text}] {node['username']} ({ip_text})"
+
             if unread > 0:
                 button_text += f"  [未读: {unread}]"
+
+            is_selected = (
+                self.selected_contact is not None
+                and self.selected_contact["node_id"] == node["node_id"]
+            )
+
+            if is_selected:
+                button_color = (0.22, 0.50, 0.90, 1)
+                text_color = WHITE
+            else:
+                button_color = BUTTON_BG_ALT if node.get("online", False) else (0.12, 0.12, 0.12, 1)
+                text_color = TEXT_PRIMARY if node.get("online", False) else TEXT_MUTED
 
             button = Button(
                 text=button_text,
@@ -317,8 +341,8 @@ class LanP2PMessageRoot(BoxLayout):
                 size_hint=(1, None),
                 height=HEIGHT_CONTACT,
                 background_normal="",
-                background_color=BUTTON_BG_ALT,
-                color=TEXT_PRIMARY
+                background_color=button_color,
+                color=text_color
             )
             button.bind(on_press=partial(self.select_contact, node))
             self.contact_list_container.add_widget(button)
