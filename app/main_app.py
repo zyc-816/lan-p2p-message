@@ -38,12 +38,25 @@ LabelBase.register(name=FONT_NAME, fn_regular=FONT_PATH)
 
 
 class LanP2PMessageRoot(BoxLayout):
-    def __init__(self, user_config, on_contact_selected=None, on_send_message=None, **kwargs):
+    def __init__(
+        self,
+        user_config,
+        on_contact_selected=None,
+        on_send_message=None,
+        get_chat_messages=None,
+        get_unread_counts=None,
+        clear_unread=None,
+        **kwargs
+    ):
         super().__init__(**kwargs)
         self.user_config = user_config
         self.on_contact_selected = on_contact_selected
         self.on_send_message = on_send_message
+        self.get_chat_messages = get_chat_messages
+        self.get_unread_counts = get_unread_counts
+        self.clear_unread = clear_unread
         self.selected_contact = None
+        self.latest_nodes = []
 
         self.orientation = "horizontal"
         self.spacing = SPACE_1
@@ -167,7 +180,7 @@ class LanP2PMessageRoot(BoxLayout):
         self.chat_header.bind(size=self._update_text_size)
 
         self.chat_history = Label(
-            text=f"欢迎使用 lan-p2p-message\n当前身份：{self.user_config['username']}",
+            text="欢迎使用 lan-p2p-message\n请选择一个联系人开始聊天",
             font_name=FONT_NAME,
             color=TEXT_SECONDARY,
             halign="left",
@@ -255,7 +268,6 @@ class LanP2PMessageRoot(BoxLayout):
 
         self.user_config = update_username(new_username)
         self.current_user_label.text = f"当前用户：{self.user_config['username']}"
-        self.chat_history.text = f"欢迎使用 lan-p2p-message\n当前身份：{self.user_config['username']}"
         self.set_status("状态：用户名已保存")
 
     def handle_send_message(self, instance):
@@ -272,6 +284,7 @@ class LanP2PMessageRoot(BoxLayout):
             self.on_send_message(self.selected_contact, message_text)
 
     def update_contact_list(self, nodes):
+        self.latest_nodes = nodes
         Clock.schedule_once(lambda dt: self._render_contact_list(nodes))
 
     def _render_contact_list(self, nodes):
@@ -289,11 +302,17 @@ class LanP2PMessageRoot(BoxLayout):
             )
             return
 
+        unread_counts = self.get_unread_counts() if self.get_unread_counts else {}
         sorted_nodes = sorted(nodes, key=lambda item: item.get("username", ""))
 
         for node in sorted_nodes:
+            unread = unread_counts.get(node["node_id"], 0)
+            button_text = f"{node['username']} ({node['ip']})"
+            if unread > 0:
+                button_text += f"  [未读: {unread}]"
+
             button = Button(
-                text=f"{node['username']} ({node['ip']})",
+                text=button_text,
                 font_name=FONT_NAME,
                 size_hint=(1, None),
                 height=HEIGHT_CONTACT,
@@ -304,24 +323,53 @@ class LanP2PMessageRoot(BoxLayout):
             button.bind(on_press=partial(self.select_contact, node))
             self.contact_list_container.add_widget(button)
 
+    def refresh_contact_list(self):
+        Clock.schedule_once(lambda dt: self._render_contact_list(self.latest_nodes))
+
     def select_contact(self, node, instance):
         self.selected_contact = node
         self.chat_header.text = f"当前会话：{node['username']}"
+
+        if self.clear_unread:
+            self.clear_unread(node["node_id"])
+
+        self.refresh_contact_list()
+        self.refresh_current_chat()
         self.set_status(f"状态：已选择联系人 {node['username']}")
+
         if self.on_contact_selected:
             self.on_contact_selected(node)
 
-    def append_chat_message(self, sender_name, message_text):
-        Clock.schedule_once(lambda dt: self._append_chat_message(sender_name, message_text))
+    def refresh_current_chat(self):
+        Clock.schedule_once(lambda dt: self._refresh_current_chat())
 
-    def _append_chat_message(self, sender_name, message_text):
-        current_text = self.chat_history.text.strip()
-        new_line = f"{sender_name}: {message_text}"
+    def _refresh_current_chat(self):
+        if not self.selected_contact:
+            self.chat_history.text = "欢迎使用 lan-p2p-message\n请选择一个联系人开始聊天"
+            return
 
-        if current_text:
-            self.chat_history.text = f"{current_text}\n{new_line}"
-        else:
-            self.chat_history.text = new_line
+        if not self.get_chat_messages:
+            self.chat_history.text = ""
+            return
+
+        messages = self.get_chat_messages(self.selected_contact["node_id"])
+
+        if not messages:
+            self.chat_history.text = "暂无聊天记录"
+            return
+
+        lines = []
+        for item in messages:
+            sender_name = item["sender_name"]
+            message_text = item["message_text"]
+            lines.append(f"{sender_name}: {message_text}")
+
+        self.chat_history.text = "\n".join(lines)
+
+    def get_selected_contact_node_id(self):
+        if not self.selected_contact:
+            return None
+        return self.selected_contact["node_id"]
 
     def clear_message_input(self):
         Clock.schedule_once(lambda dt: self._clear_message_input())
@@ -337,11 +385,23 @@ class LanP2PMessageRoot(BoxLayout):
 
 
 class LanP2PMessageApp(App):
-    def __init__(self, user_config, on_contact_selected=None, on_send_message=None, **kwargs):
+    def __init__(
+        self,
+        user_config,
+        on_contact_selected=None,
+        on_send_message=None,
+        get_chat_messages=None,
+        get_unread_counts=None,
+        clear_unread=None,
+        **kwargs
+    ):
         super().__init__(**kwargs)
         self.user_config = user_config
         self.on_contact_selected = on_contact_selected
         self.on_send_message = on_send_message
+        self.get_chat_messages = get_chat_messages
+        self.get_unread_counts = get_unread_counts
+        self.clear_unread = clear_unread
         self.root_widget = None
 
     def build(self):
@@ -349,7 +409,10 @@ class LanP2PMessageApp(App):
         self.root_widget = LanP2PMessageRoot(
             user_config=self.user_config,
             on_contact_selected=self.on_contact_selected,
-            on_send_message=self.on_send_message
+            on_send_message=self.on_send_message,
+            get_chat_messages=self.get_chat_messages,
+            get_unread_counts=self.get_unread_counts,
+            clear_unread=self.clear_unread
         )
         return self.root_widget
 
@@ -357,9 +420,18 @@ class LanP2PMessageApp(App):
         if self.root_widget:
             self.root_widget.update_contact_list(nodes)
 
-    def append_chat_message(self, sender_name, message_text):
+    def refresh_contact_list(self):
         if self.root_widget:
-            self.root_widget.append_chat_message(sender_name, message_text)
+            self.root_widget.refresh_contact_list()
+
+    def refresh_current_chat(self):
+        if self.root_widget:
+            self.root_widget.refresh_current_chat()
+
+    def get_selected_contact_node_id(self):
+        if self.root_widget:
+            return self.root_widget.get_selected_contact_node_id()
+        return None
 
     def clear_message_input(self):
         if self.root_widget:

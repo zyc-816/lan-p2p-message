@@ -25,6 +25,9 @@ from security.peer_key_store import PeerKeyStore
 from security.session_store import SessionStore
 from storage.config_store import load_config
 from security.handshake_store import HandshakeStore
+from storage.chat_store import ChatStore
+from storage.unread_store import UnreadStore
+from storage.database import Database
 
 def main():
     config = load_config()
@@ -40,6 +43,12 @@ def main():
 
     registry = NodeRegistry()
     tcp_client = TCPClient()
+    chat_store = ChatStore()
+    unread_store = UnreadStore()
+    database = Database()
+
+    def get_chat_messages(peer_node_id):
+        return database.get_chat_messages(peer_node_id)
 
     def handle_contact_selected(node):
         print(f"已选择联系人: {node}")
@@ -151,17 +160,36 @@ def main():
 
         if success:
             print(f"已向 {node['username']} 发送加密消息")
-            app.append_chat_message(config["username"], message_text)
+            chat_store.append_message(
+                peer_node_id=node["node_id"],
+                sender_name=config["username"],
+                message_text=message_text
+            )
+            database.insert_chat_message(
+                peer_node_id=node["node_id"],
+                sender_name=config["username"],
+                message_text=message_text
+            )
+            app.refresh_current_chat()
             app.clear_message_input()
             app.set_status(f"状态：已加密发送给 {node['username']}")
         else:
             print(f"连接或发送失败: {error}")
             app.set_status(f"状态：发送失败 - {error}")
 
+    def get_unread_counts():
+        return unread_store.get_all_counts()
+
+    def clear_unread(peer_node_id):
+        unread_store.clear(peer_node_id)
+
     app = LanP2PMessageApp(
         user_config=config,
         on_contact_selected=handle_contact_selected,
-        on_send_message=handle_send_message
+        on_send_message=handle_send_message,
+        get_chat_messages=get_chat_messages,
+        get_unread_counts=get_unread_counts,
+        clear_unread=clear_unread
     )
 
     def handle_node_discovered(node_info):
@@ -247,8 +275,27 @@ def main():
                 nonce = b64_to_bytes(nonce_b64)
                 ciphertext = b64_to_bytes(ciphertext_b64)
                 plaintext = aes_gcm_decrypt(session_key, nonce, ciphertext)
-                app.append_chat_message(sender_name, plaintext)
+
+                chat_store.append_message(
+                    peer_node_id=sender_id,
+                    sender_name=sender_name,
+                    message_text=plaintext
+                )
+                database.insert_chat_message(
+                    peer_node_id=sender_id,
+                    sender_name=sender_name,
+                    message_text=plaintext
+                )
+
+                current_selected_node_id = app.get_selected_contact_node_id()
+
+                if current_selected_node_id != sender_id:
+                    unread_store.increment(sender_id)
+                    app.refresh_contact_list()
+
+                app.refresh_current_chat()
                 app.set_status(f"状态：收到来自 {sender_name} 的加密消息")
+
             except Exception as e:
                 print(f"加密消息解密失败: {e}")
                 app.set_status("状态：消息解密失败")
