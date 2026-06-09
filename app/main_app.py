@@ -8,6 +8,11 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.textinput import TextInput
+from kivy.uix.scrollview import ScrollView
+from kivy.metrics import dp
+from kivy.uix.widget import Widget
+
+from datetime import datetime
 
 from app.theme import (
     BUTTON_BG,
@@ -64,7 +69,8 @@ class LanP2PMessageRoot(BoxLayout):
 
         self.status_bar = None
         self.chat_header = None
-        self.chat_history = None
+        self.chat_scroll = None
+        self.chat_message_container = None
         self.current_user_label = None
         self.username_input = None
         self.contact_list_container = None
@@ -179,14 +185,21 @@ class LanP2PMessageRoot(BoxLayout):
         )
         self.chat_header.bind(size=self._update_text_size)
 
-        self.chat_history = Label(
-            text="欢迎使用 lan-p2p-message\n请选择一个联系人开始聊天",
-            font_name=FONT_NAME,
-            color=TEXT_SECONDARY,
-            halign="left",
-            valign="top"
+        self.chat_message_container = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=dp(8),
+            padding=[0, dp(4), 0, dp(4)]
         )
-        self.chat_history.bind(size=self._update_chat_text_size)
+        self.chat_message_container.bind(
+            minimum_height=self.chat_message_container.setter("height")
+        )
+
+        self.chat_scroll = ScrollView(
+            size_hint=(1, 1),
+            do_scroll_x=False,
+            do_scroll_y=True
+        )
 
         chat_area = BoxLayout(
             orientation="vertical",
@@ -197,7 +210,9 @@ class LanP2PMessageRoot(BoxLayout):
             Color(*CARD_BG)
             chat_area.bg_rect = Rectangle(pos=chat_area.pos, size=chat_area.size)
         chat_area.bind(pos=self._update_rect, size=self._update_rect)
-        chat_area.add_widget(self.chat_history)
+
+        self.chat_scroll.add_widget(self.chat_message_container)
+        chat_area.add_widget(self.chat_scroll)
 
         input_panel = BoxLayout(
             orientation="horizontal",
@@ -257,8 +272,111 @@ class LanP2PMessageRoot(BoxLayout):
     def _update_text_size(self, instance, value):
         instance.text_size = value
 
-    def _update_chat_text_size(self, instance, value):
-        instance.text_size = (value[0], None)
+    def _format_message_time(self, created_at):
+        if not created_at:
+            return ""
+
+        try:
+            dt = datetime.fromisoformat(created_at)
+            return dt.strftime("%H:%M:%S")
+        except Exception:
+            try:
+                dt = datetime.strptime(created_at, "%Y-%m-%d %H:%M:%S")
+                return dt.strftime("%H:%M:%S")
+            except Exception:
+                return str(created_at)
+
+    def _create_message_bubble(self, sender_name, message_text, created_at=None):
+        is_self = sender_name == self.user_config["username"]
+        time_text = self._format_message_time(created_at)
+
+        outer = BoxLayout(
+            orientation="horizontal",
+            size_hint_y=None,
+            padding=[0, dp(4), 0, dp(4)]
+        )
+        outer.bind(minimum_height=outer.setter("height"))
+
+        if is_self:
+            outer.add_widget(Widget(size_hint_x=0.20))
+            bubble_bg = (0.20, 0.45, 0.85, 1)
+            sender_color = (0.90, 0.95, 1.0, 1)
+            message_color = WHITE
+            time_color = (0.88, 0.92, 0.98, 1)
+        else:
+            bubble_bg = (0.18, 0.19, 0.22, 1)
+            sender_color = TEXT_SECONDARY
+            message_color = TEXT_PRIMARY
+            time_color = TEXT_MUTED
+
+        bubble_container = BoxLayout(
+            orientation="vertical",
+            size_hint=(0.80, None),
+            padding=[dp(12), dp(8), dp(12), dp(8)],
+            spacing=dp(4)
+        )
+        bubble_container.bind(minimum_height=bubble_container.setter("height"))
+
+        with bubble_container.canvas.before:
+            Color(*bubble_bg)
+            bubble_container.bg_rect = Rectangle(
+                pos=bubble_container.pos,
+                size=bubble_container.size
+            )
+        bubble_container.bind(pos=self._update_rect, size=self._update_rect)
+
+        sender_label = Label(
+            text=sender_name,
+            font_name=FONT_NAME,
+            color=sender_color,
+            size_hint_y=None,
+            height=dp(18),
+            halign="left",
+            valign="middle"
+        )
+        sender_label.bind(size=self._update_text_size)
+
+        message_label = Label(
+            text=message_text,
+            font_name=FONT_NAME,
+            color=message_color,
+            size_hint_y=None,
+            halign="left",
+            valign="top"
+        )
+        message_label.bind(
+            width=self._update_message_label_wrap,
+            texture_size=self._update_message_label_height
+        )
+
+        time_label = Label(
+            text=time_text,
+            font_name=FONT_NAME,
+            color=time_color,
+            size_hint_y=None,
+            height=dp(16),
+            halign="right",
+            valign="middle"
+        )
+        time_label.bind(size=self._update_text_size)
+
+        bubble_container.add_widget(sender_label)
+        bubble_container.add_widget(message_label)
+        bubble_container.add_widget(time_label)
+
+        if is_self:
+            outer.add_widget(bubble_container)
+        else:
+            outer.add_widget(bubble_container)
+            outer.add_widget(Widget(size_hint_x=0.20))
+
+        return outer
+    
+    def _update_message_label_wrap(self, instance, value):
+        instance.text_size = (value, None)
+
+    def _update_message_label_height(self, instance, value):
+        instance.height = max(value[1], dp(24))
 
     def save_username(self, instance):
         new_username = self.username_input.text.strip()
@@ -289,6 +407,27 @@ class LanP2PMessageRoot(BoxLayout):
 
     def _render_contact_list(self, nodes):
         self.contact_list_container.clear_widgets()
+
+        deduplicated = {}
+        for node in nodes:
+            node_id = node.get("node_id")
+            if not node_id:
+                continue
+
+            existing = deduplicated.get(node_id)
+
+            if existing is None:
+                deduplicated[node_id] = dict(node)
+            else:
+                existing_online = existing.get("online", False)
+                current_online = node.get("online", False)
+
+                if current_online and not existing_online:
+                    deduplicated[node_id] = dict(node)
+                elif current_online == existing_online:
+                    deduplicated[node_id] = dict(node)
+
+        nodes = list(deduplicated.values())
 
         if not nodes:
             self.contact_list_container.add_widget(
@@ -367,28 +506,67 @@ class LanP2PMessageRoot(BoxLayout):
     def refresh_current_chat(self):
         Clock.schedule_once(lambda dt: self._refresh_current_chat())
 
+    def scroll_chat_to_bottom(self):
+        Clock.schedule_once(lambda dt: self._scroll_chat_to_bottom(), 0.05)
+
+    def _scroll_chat_to_bottom(self):
+        if self.chat_scroll:
+            self.chat_scroll.scroll_y = 0
+
     def _refresh_current_chat(self):
+        self.chat_message_container.clear_widgets()
+
         if not self.selected_contact:
-            self.chat_history.text = "欢迎使用 lan-p2p-message\n请选择一个联系人开始聊天"
+            self.chat_message_container.add_widget(
+                Label(
+                    text="欢迎使用 lan-p2p-message\n请选择一个联系人开始聊天",
+                    font_name=FONT_NAME,
+                    color=TEXT_SECONDARY,
+                    size_hint_y=None,
+                    height=dp(80),
+                    halign="center",
+                    valign="middle"
+                )
+            )
+            self.scroll_chat_to_bottom()
             return
 
         if not self.get_chat_messages:
-            self.chat_history.text = ""
+            self.chat_message_container.add_widget(
+                Label(
+                    text="暂无聊天记录",
+                    font_name=FONT_NAME,
+                    color=TEXT_MUTED,
+                    size_hint_y=None,
+                    height=dp(40)
+                )
+            )
+            self.scroll_chat_to_bottom()
             return
 
         messages = self.get_chat_messages(self.selected_contact["node_id"])
 
         if not messages:
-            self.chat_history.text = "暂无聊天记录"
+            self.chat_message_container.add_widget(
+                Label(
+                    text="暂无聊天记录",
+                    font_name=FONT_NAME,
+                    color=TEXT_MUTED,
+                    size_hint_y=None,
+                    height=dp(40)
+                )
+            )
+            self.scroll_chat_to_bottom()
             return
 
-        lines = []
         for item in messages:
             sender_name = item["sender_name"]
             message_text = item["message_text"]
-            lines.append(f"{sender_name}: {message_text}")
+            created_at = item.get("created_at")
+            bubble = self._create_message_bubble(sender_name, message_text, created_at)
+            self.chat_message_container.add_widget(bubble)
 
-        self.chat_history.text = "\n".join(lines)
+        self.scroll_chat_to_bottom()
 
     def get_selected_contact_node_id(self):
         if not self.selected_contact:

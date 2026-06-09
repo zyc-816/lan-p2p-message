@@ -60,20 +60,33 @@ def main():
         merged = {}
 
         for contact in saved_contacts:
-            merged[contact["node_id"]] = {
-                **contact,
+            node_id = contact.get("node_id")
+            if not node_id:
+                continue
+
+            merged[node_id] = {
+                "node_id": node_id,
+                "username": contact.get("username", "未知用户"),
+                "ip": contact.get("ip"),
+                "tcp_port": contact.get("tcp_port"),
+                "last_seen": contact.get("last_seen"),
                 "online": False
             }
 
         for node_id, online_info in online_node_map.items():
-            if node_id in merged:
-                merged[node_id].update(online_info)
-                merged[node_id]["online"] = True
-            else:
-                merged[node_id] = {
-                    **online_info,
-                    "online": True
-                }
+            if not node_id:
+                continue
+
+            base = merged.get(node_id, {})
+            merged[node_id] = {
+                **base,
+                "node_id": node_id,
+                "username": online_info.get("username") or base.get("username", "未知用户"),
+                "ip": online_info.get("ip") or base.get("ip"),
+                "tcp_port": online_info.get("tcp_port") or base.get("tcp_port"),
+                "last_seen": online_info.get("last_seen", base.get("last_seen")),
+                "online": True
+            }
 
         return sorted(
             merged.values(),
